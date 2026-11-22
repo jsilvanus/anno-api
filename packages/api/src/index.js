@@ -117,7 +117,7 @@ export function createServer() {
     const pathname = url.pathname;
     const query = Object.fromEntries(url.searchParams);
 
-    if (pathname === '/health') {
+    if (pathname === '/health' || pathname === '/healthz') {
       respond(res, 200, { ok: true });
       return;
     }

@@ -23,6 +23,16 @@ async function get(path) {
 }
 
 describe('REST API', () => {
+  it('responds ok on health endpoints', async () => {
+    const health = await get('/health');
+    assert.equal(health.status, 200);
+    assert.deepEqual(health.body, { ok: true });
+
+    const healthz = await get('/healthz');
+    assert.equal(healthz.status, 200);
+    assert.deepEqual(healthz.body, { ok: true });
+  });
+
   it('lists endpoints at the root', async () => {
     const { status, body } = await get('/');
     assert.equal(status, 200);
