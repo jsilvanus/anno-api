@@ -63,6 +63,7 @@ Browse and query the underlying holy day data.
 | `GET /api/v1/year/:year/calendar` | [year-calendar.md](year-calendar.md) | Ordered list of all entries in a church year with computed dates |
 | `GET /api/v1/search/text?q=` | [search-text.md](search-text.md) | Search readings (incl. alternatives) by Bible reference |
 | `GET /api/v1/periods` | [periods.md](periods.md) | Introductions of the periods of the church year |
+| `?local=true` | [local-texts.md](local-texts.md) | Local parish text overrides & Tunnus Discovery schema *(planned)* |
 
 ---
 
