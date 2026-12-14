@@ -36,7 +36,7 @@ packages/
 │   ├── data/               JSON data (loaded lazily, cached in memory).
 │   ├── parsers/            Scripts that generate data/ from refs/.
 │   └── test/               node:test; fixtures/perikooppikalenterit.json.
-├── api/   @anno-api/api    Zero-dependency HTTP server. src/index.js (Router, createServer), src/routes.js.
+├── api/   @anno-api/api    HTTP server (one dependency: @tunnus/discovery). src/index.js (Router, createServer), src/routes.js.
 └── mcp/   @anno-api/mcp    TypeScript, from the Codestash scaffold mcp/api-connector-style.
     ├── src/connector.ts    KirkkovuosiConnector — calls @anno-api/core in-process.
     ├── src/mcp/server.ts   MCP tools.
@@ -46,7 +46,7 @@ packages/
 
 ## Key design points
 
-- **core and api have no external dependencies.** Only Node.js built-ins. The MCP package has its own dependencies (fastify, MCP SDK, jose, argon2, zod, openid-client).
+- **core has no external dependencies.** The api package depends only on `@tunnus/discovery` (public npm, Tunnus registration; `src/discovery.js`). Everything else is Node.js built-ins. The MCP package has its own dependencies (fastify, MCP SDK, jose, argon2, zod, openid-client).
 - **Data is loaded lazily and cached.** Each core module has a module-level cache initialised on first call. Data directory: `join(__dirname, '..', 'data')`.
 - **Router** in `packages/api/src/index.js` converts `:param` patterns to regex. Handlers receive `{ params, query }`; returning `{ error, status? }` sends that status (default 400).
 - **Church year** starts on 1st Advent Sunday (Sunday Nov 27 – Dec 3). **Year cycle** = `((start + 1) % 3) + 1` — 2025–2026 is the 2nd vuosikerta (per evl.fi).
