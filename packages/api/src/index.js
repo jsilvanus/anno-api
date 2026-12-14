@@ -4,12 +4,15 @@
  * Evangelical-Lutheran Church of Finland
  * Based on Evankeliumikirja (2021) and Jumalanpalvelusten kirja (2000)
  *
- * Zero-dependency HTTP server (Node.js built-in http module).
+ * HTTP server on the Node.js built-in http module. Optional Tunnus discovery
+ * registration (see discovery.js) and local-texts relay (see local-proxy.js).
  */
 
 import { createServer as createHttpServer } from 'http';
 import { fileURLToPath } from 'url';
 import { registerRoutes } from './routes.js';
+import { startAnnoDiscovery } from './discovery.js';
+import { relayLocal } from './local-proxy.js';
 
 const PORT = process.env.PORT || 3000;
 
@@ -95,6 +98,7 @@ function respond(res, statusCode, data) {
 export function createServer() {
   const router = new Router();
   registerRoutes(router);
+  const localUpstream = process.env.LOCAL_TEXTS_UPSTREAM_URL?.trim() || null;
 
   return createHttpServer((req, res) => {
     // CORS headers
@@ -122,13 +126,21 @@ export function createServer() {
       return;
     }
 
+    if (query.local === 'true' && localUpstream && pathname.startsWith('/api/v1/')) {
+      relayLocal(localUpstream, `${pathname}${url.search}`, res).catch((err) => {
+        console.error('Error relaying local texts:', err);
+        if (!res.headersSent) respond(res, 502, { error: 'Local texts upstream unavailable' });
+      });
+      return;
+    }
+
     const match = router.match(pathname);
 
     if (!match) {
       if (pathname === '/' || pathname === '/api' || pathname === '/api/v1') {
         respond(res, 200, {
           name: 'Kirkkovuosi API',
-          version: '2.0.0',
+          version: '2.1.0',
           description: 'Church year calendar and lectionary for the Evangelical-Lutheran Church of Finland',
           sources: [
             'Evankeliumikirja (Kirkkokäsikirja II, 2021)',
@@ -160,9 +172,22 @@ export function createServer() {
 
 // Start when run directly (node src/index.js)
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  createServer().listen(PORT, () => {
+  const server = createServer();
+  server.listen(PORT, () => {
     console.log(`\n  ⛪ Kirkkovuosi API running at http://localhost:${PORT}`);
     console.log('  📖 Based on Evankeliumikirja (Kirkkokäsikirja II, 2021)');
     console.log(`  🔗 Try: http://localhost:${PORT}/api/v1/today\n`);
   });
+
+  // Tunnus registration is best-effort: it never blocks or stops serving.
+  let discovery = null;
+  startAnnoDiscovery(process.env, console).then((handle) => {
+    discovery = handle;
+  });
+
+  const shutdown = () => {
+    Promise.resolve(discovery?.stop()).finally(() => process.exit(0));
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
