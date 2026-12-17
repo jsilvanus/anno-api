@@ -99,12 +99,18 @@ export function createServer() {
   const router = new Router();
   registerRoutes(router);
   const localUpstream = process.env.LOCAL_TEXTS_UPSTREAM_URL?.trim() || null;
+  const corsOrigins = (process.env.CORS_ORIGINS || 'https://app-aagrmsxkmvw.canva-apps.com')
+    .split(',').map((value) => value.trim()).filter(Boolean);
 
   return createHttpServer((req, res) => {
-    // CORS headers
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    // CORS: allow only explicitly configured browser origins.
+    const requestOrigin = req.headers.origin;
+    if (requestOrigin && corsOrigins.includes(requestOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
