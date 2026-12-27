@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { decodeProtectedHeader } from 'jose';
 import type { FastifyInstance } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
@@ -17,6 +18,10 @@ export interface McpHttpOptions {
    * tools, and tools that need OAuth return the `mcp/www_authenticate` hint (see src/mcp/server.ts).
    */
   requireAuth?: boolean;
+  /** Accepts the OIDC provider's access tokens: throws when invalid, undefined when the person has no account. */
+  verifyExternalToken?: (token: string) => Promise<AuthInfo | undefined>;
+  /** Extra check on the subject of this server's own tokens. */
+  isAllowed?: (userId: string) => boolean;
 }
 
 export function wwwAuthenticate(publicUrl: string, error?: string): string {
@@ -45,16 +50,24 @@ export async function mountMcpHttp(app: FastifyInstance, options: McpHttpOptions
     if (header?.startsWith('Bearer ')) {
       try {
         const token = header.slice('Bearer '.length);
-        const payload = await verifyBearerToken(token, options.jwtSecret, options.publicUrl, options.resource);
-        authInfo = {
-          token,
-          clientId: typeof payload.client_id === 'string' ? payload.client_id : 'oauth-client',
-          scopes: typeof payload.scope === 'string' ? payload.scope.split(' ') : [],
-          extra: {
-            ...(typeof payload.sub === 'string' ? { userId: payload.sub } : {}),
-          },
-        };
-      } catch {
+        // This server's own tokens are HS256; anything else can only be the provider's.
+        if (options.verifyExternalToken && decodeProtectedHeader(token).alg !== 'HS256') {
+          authInfo = await options.verifyExternalToken(token);
+          if (!authInfo) return reply.code(403).send({ error: 'access_denied', error_description: 'No account for this sign-in.' });
+        } else {
+          const payload = await verifyBearerToken(token, options.jwtSecret, options.publicUrl, options.resource);
+          if (options.isAllowed && !(typeof payload.sub === 'string' && options.isAllowed(payload.sub))) return challenge('invalid_token');
+          authInfo = {
+            token,
+            clientId: typeof payload.client_id === 'string' ? payload.client_id : 'oauth-client',
+            scopes: typeof payload.scope === 'string' ? payload.scope.split(' ') : [],
+            extra: {
+              ...(typeof payload.sub === 'string' ? { userId: payload.sub } : {}),
+            },
+          };
+        }
+      } catch (error) {
+        request.log.info({ err: (error as Error).message }, 'access token rejected');
         // An invalid token is never treated as anonymous: the client must refresh or re-authorize.
         return challenge('invalid_token');
       }

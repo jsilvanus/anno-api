@@ -55,6 +55,8 @@ export interface UserStore {
   deleteUser(id: string): boolean;
   /** The user linked to an OIDC identity (issuer + subject). */
   getUserIdByOidcIdentity(issuer: string, subject: string): string | undefined;
+  /** Whether the user is linked to any identity of this issuer. */
+  hasOidcIdentity(issuer: string, userId: string): boolean;
   linkOidcIdentity(issuer: string, subject: string, userId: string): void;
   unlinkOidcIdentity(issuer: string, subject: string): void;
   touchOidcIdentity(issuer: string, subject: string): void;
