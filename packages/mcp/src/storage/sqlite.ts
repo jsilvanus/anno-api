@@ -109,6 +109,10 @@ export class SqliteUserStore implements UserStore {
     return row?.user_id;
   }
 
+  hasOidcIdentity(issuer: string, userId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM oidc_identities WHERE issuer = ? AND user_id = ?').get(issuer, userId) !== undefined;
+  }
+
   linkOidcIdentity(issuer: string, subject: string, userId: string): void {
     const now = Date.now();
     this.db.prepare('INSERT INTO oidc_identities (issuer, subject, user_id, created_at, last_login_at) VALUES (?, ?, ?, ?, ?)')

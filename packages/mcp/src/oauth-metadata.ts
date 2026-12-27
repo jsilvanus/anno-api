@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 
-export async function mountOAuthMetadata(app: FastifyInstance, publicUrl: string): Promise<void> {
+export async function mountOAuthMetadata(app: FastifyInstance, publicUrl: string, authorizationServers: string[]): Promise<void> {
   const metadata = {
     issuer: publicUrl,
     authorization_endpoint: publicUrl + '/oauth/authorize',
@@ -16,7 +16,7 @@ export async function mountOAuthMetadata(app: FastifyInstance, publicUrl: string
 
   const protectedResource = {
     resource: publicUrl + '/mcp',
-    authorization_servers: [publicUrl],
+    authorization_servers: authorizationServers,
     scopes_supported: ['mcp'],
     bearer_methods_supported: ['header'],
   };

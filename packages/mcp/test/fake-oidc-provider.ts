@@ -31,12 +31,16 @@ export interface FakeOidcProvider {
   clientId: string;
   clientSecret: string;
   nextUser: FakeUser;
+  /** The keys behind the JWKS, for tests that mint access tokens. */
+  signingKeys: { RS256: CryptoKey; ES256: CryptoKey };
   close(): Promise<void>;
 }
 
 export async function startFakeOidcProvider(): Promise<FakeOidcProvider> {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
   const jwk = { ...(await exportJWK(publicKey)), kid: 'test-key', alg: 'RS256', use: 'sig' };
+  const ec = await generateKeyPair('ES256');
+  const ecJwk = { ...(await exportJWK(ec.publicKey)), kid: 'test-key-ec', alg: 'ES256', use: 'sig' };
   const codes = new Map<string, Grant>();
   const accessTokens = new Map<string, FakeUser>();
   let issuer = '';
@@ -46,6 +50,7 @@ export async function startFakeOidcProvider(): Promise<FakeOidcProvider> {
     clientId: 'kirkkovuosi-mcp',
     clientSecret: 'client-secret',
     nextUser: { sub: 'user-1' },
+    signingKeys: { RS256: privateKey as CryptoKey, ES256: ec.privateKey as CryptoKey },
     close: () => new Promise(resolve => server.close(() => resolve())),
   };
 
@@ -78,7 +83,7 @@ export async function startFakeOidcProvider(): Promise<FakeOidcProvider> {
         token_endpoint_auth_methods_supported: ['client_secret_basic'],
       });
     }
-    if (path === '/jwks') return json(res, 200, { keys: [jwk] });
+    if (path === '/jwks') return json(res, 200, { keys: [jwk, ecJwk] });
 
     if (path === '/authorize') {
       const p = url.searchParams;

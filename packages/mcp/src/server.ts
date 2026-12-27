@@ -1,7 +1,7 @@
 import { hash } from '@node-rs/argon2';
 import { buildApp } from './app.js';
 import { SqliteAuthStore, SqliteUserStore } from './storage/sqlite.js';
-import { parseOidcConfig } from './oauth/oidc.js';
+import { parseBoolean, parseOidcConfig } from './oauth/oidc.js';
 
 const port = Number(process.env.PORT ?? '5999');
 const publicUrl = process.env.MCP_PUBLIC_URL ?? ('http://localhost:' + port);
@@ -15,6 +15,8 @@ if (secret.length < 32) throw new Error('JWT_SECRET must decode to at least 32 b
 
 // Optional OIDC sign-in (off when OIDC_ISSUER is unset); invalid settings stop the server here
 const oidc = parseOidcConfig(process.env);
+const localAccounts = parseBoolean('MCP_LOCAL_ACCOUNTS', process.env.MCP_LOCAL_ACCOUNTS, true);
+const acceptOidcTokens = parseBoolean('MCP_ACCEPT_OIDC_TOKENS', process.env.MCP_ACCEPT_OIDC_TOKENS, false);
 
 const storagePath = process.env.STORAGE_PATH ?? './data/app.sqlite';
 const store = new SqliteAuthStore(storagePath);
@@ -24,7 +26,7 @@ const users = new SqliteUserStore(store.getDatabase());
 const defaultUserEmail = process.env.MCP_DEFAULT_USER_EMAIL;
 const defaultUserPassword = process.env.MCP_DEFAULT_USER_PASSWORD;
 const defaultUserId = process.env.MCP_DEFAULT_USER_ID ?? 'admin';
-if (defaultUserEmail && defaultUserPassword && !users.getUser(defaultUserId) && !users.getUserByEmail(defaultUserEmail)) {
+if (localAccounts && defaultUserEmail && defaultUserPassword && !users.getUser(defaultUserId) && !users.getUserByEmail(defaultUserEmail)) {
   users.createUser({ id: defaultUserId, name: process.env.MCP_DEFAULT_USER_NAME ?? defaultUserEmail, email: defaultUserEmail.toLowerCase(), passwordHash: await hash(defaultUserPassword, { algorithm: 2 }), createdAt: Date.now() });
 }
 
@@ -43,6 +45,8 @@ const app = await buildApp({
       ...(process.env.MCP_MIN_PASSWORD_LENGTH ? { minPasswordLength: Number(process.env.MCP_MIN_PASSWORD_LENGTH) } : {}),
     },
     ...(oidc ? { oidc } : {}),
+    localAccounts,
+    acceptOidcTokens,
   },
   ...(trustProxy ? { trustProxy: trustProxy === 'true' ? true : list(trustProxy) } : {}),
 });

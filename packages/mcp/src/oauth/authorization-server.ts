@@ -9,6 +9,7 @@ import { issueAccessToken } from './jwt.js';
 import { contentSecurityPolicy, redirectSource } from '../csp.js';
 import { RateLimiter } from './rate-limit.js';
 import { OidcRelyingParty, type OidcClaims, type OidcConfig } from './oidc.js';
+import { findOrCreateOidcUser } from './oidc-accounts.js';
 
 export interface RegistrationOptions {
   /** Allow new users to create an account on the sign-in page (default true). */
@@ -25,6 +26,10 @@ export interface AuthorizationServerOptions {
   fetchClientMetadata?: (clientId: string) => Promise<CimdMetadata>;
   /** OpenID Connect sign-in with an external identity provider. Unset = off (no button, no /oidc routes). */
   oidc?: OidcConfig;
+  /** false = no password sign-in and no registration: only OIDC sign-in works (default true). Requires `oidc`. */
+  localAccounts?: boolean;
+  /** true = /mcp also accepts the provider's own access tokens (default false). Requires `oidc`. */
+  acceptOidcTokens?: boolean;
 }
 
 const LOGIN_TICKET_TTL = '10m';
@@ -47,6 +52,9 @@ interface LoginPageState {
   registration: RegistrationOptions;
   /** Label of the single sign-on button; the button is shown only when OIDC is configured. */
   sso?: string;
+  localAccounts: boolean;
+  /** Path of the public URL ('' at the root): the pages' links must stay under it. */
+  base: string;
   values?: { email?: string; name?: string };
 }
 
@@ -57,7 +65,7 @@ function loginPage(oauth: string, state: LoginPageState): string {
   const registerSection = !reg.enabled ? '' :
     '<details' + (state.registerError ? ' open' : '') + '><summary>Uusi käyttäjä? Luo tunnus</summary>' +
     (state.registerError ? '<p class="error">' + escapeHtml(state.registerError) + '</p>' : '') +
-    '<form method="post" action="/oauth/register">' +
+    '<form method="post" action="' + state.base + '/oauth/register">' +
     '<input type="hidden" name="oauth" value="' + escapeHtml(oauth) + '">' +
     '<label for="reg-name">Nimi <span class="hint">(valinnainen)</span></label><input id="reg-name" name="name" autocomplete="name" maxlength="100" value="' + escapeHtml(v.name ?? '') + '">' +
     '<label for="reg-email">Sähköposti</label><input id="reg-email" name="email" type="email" autocomplete="email" required value="' + escapeHtml(state.registerError ? v.email ?? '' : '') + '">' +
@@ -70,20 +78,22 @@ function loginPage(oauth: string, state: LoginPageState): string {
   return page('Kirjaudu – Kirkkovuosi MCP',
     '<h1>Kirjaudu sisään</h1><p>Kirjaudu sisään, jotta MCP-sovellus voi käyttää Kirkkovuosi-palvelua.</p>' +
     (state.loginError ? '<p class="error">' + escapeHtml(state.loginError) + '</p>' : '') +
-    (state.sso ? '<p><a class="button" href="/oidc/login?oauth=' + encodeURIComponent(oauth) + '">' + escapeHtml(state.sso) + '</a></p><p class="or">tai sähköpostilla ja salasanalla</p>' : '') +
-    '<form method="post" action="/oauth/authorize">' +
+    (state.sso ? '<p><a class="button" href="' + state.base + '/oidc/login?oauth=' + encodeURIComponent(oauth) + '">' + escapeHtml(state.sso) + '</a></p>' : '') +
+    (!state.localAccounts ? '' :
+    (state.sso ? '<p class="or">tai sähköpostilla ja salasanalla</p>' : '') +
+    '<form method="post" action="' + state.base + '/oauth/authorize">' +
     '<input type="hidden" name="oauth" value="' + escapeHtml(oauth) + '">' +
     '<label for="email">Sähköposti</label><input id="email" name="email" type="email" autocomplete="username" required autofocus value="' + escapeHtml(state.registerError ? '' : v.email ?? '') + '">' +
     '<label for="password">Salasana</label><input id="password" name="password" type="password" autocomplete="current-password" required>' +
     '<button type="submit">Kirjaudu</button></form>' +
-    registerSection);
+    registerSection));
 }
 
-function consentPage(oauth: string, ticket: string, userName: string, clientName: string): string {
+function consentPage(base: string, oauth: string, ticket: string, userName: string, clientName: string): string {
   return page('Salli pääsy – Kirkkovuosi MCP',
     '<h1>Salli pääsy</h1><p><strong>' + escapeHtml(clientName) +
     '</strong> pyytää pääsyä Kirkkovuosi-palveluun käyttäjänä <strong>' + escapeHtml(userName) +
-    '</strong>.</p><form method="post" action="/oauth/authorize">' +
+    '</strong>.</p><form method="post" action="' + base + '/oauth/authorize">' +
     '<input type="hidden" name="oauth" value="' + escapeHtml(oauth) + '">' +
     '<input type="hidden" name="ticket" value="' + escapeHtml(ticket) + '">' +
     '<button type="submit" name="action" value="approve">Salli</button>' +
@@ -121,6 +131,12 @@ function readCookie(header: string | undefined, name: string): string | undefine
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** An account may hold embedded tokens while it exists; with local accounts off it must also be linked to the provider. */
+export function mayUseAccount(users: UserStore, userId: string, options: AuthorizationServerOptions): boolean {
+  if (!users.getUser(userId)) return false;
+  return (options.localAccounts ?? true) || users.hasOidcIdentity(options.oidc!.issuer, userId);
+}
+
 export async function mountAuthorizationServer(
   app: FastifyInstance,
   issuer: string,
@@ -130,8 +146,10 @@ export async function mountAuthorizationServer(
   users: UserStore,
   options: AuthorizationServerOptions = {},
 ): Promise<void> {
+  const localAccounts = options.localAccounts ?? true;
+  const base = new URL(issuer).pathname.replace(/\/+$/, '');
   const registration: RegistrationOptions = {
-    enabled: options.registration?.enabled ?? true,
+    enabled: localAccounts && (options.registration?.enabled ?? true),
     allowedEmailDomains: (options.registration?.allowedEmailDomains ?? []).map(d => d.toLowerCase().replace(/^@/, '')),
     minPasswordLength: options.registration?.minPasswordLength ?? 10,
   };
@@ -140,8 +158,9 @@ export async function mountAuthorizationServer(
   const registerLimiter = new RateLimiter({ limit: 5, windowMs: 60 * 60_000 });
   const ticketAudience = issuer + '/oauth/authorize';
   const oidc = options.oidc;
-  const loginState = (extra: Omit<LoginPageState, 'registration' | 'sso'>): LoginPageState =>
-    ({ registration, ...(oidc ? { sso: oidc.buttonLabel } : {}), ...extra });
+  const loginState = (extra: Omit<LoginPageState, 'registration' | 'sso' | 'localAccounts' | 'base'>): LoginPageState =>
+    ({ registration, localAccounts, base, ...(oidc ? { sso: oidc.buttonLabel } : {}), ...extra });
+  const mayUse = (userId: string) => mayUseAccount(users, userId, options);
 
   async function validateRequest(query: Record<string,string|undefined>) {
     if (query.response_type !== 'code' || !query.client_id || !query.redirect_uri || !query.code_challenge || query.code_challenge_method !== 'S256') {
@@ -169,7 +188,7 @@ export async function mountAuthorizationServer(
     try {
       const { payload } = await jwtVerify(ticket, secret, { algorithms: ['HS256'], issuer, audience: ticketAudience });
       if (payload.typ !== 'login' || payload.oauth !== oauthHash(oauth) || typeof payload.sub !== 'string') return undefined;
-      return users.getUser(payload.sub);
+      return mayUse(payload.sub) ? users.getUser(payload.sub) : undefined;
     } catch {
       return undefined;
     }
@@ -178,7 +197,7 @@ export async function mountAuthorizationServer(
   async function showConsent(reply: FastifyReply, oauth: string, q: Record<string,string|undefined>, metadata: CimdMetadata, user: McpUser) {
     const ticket = await issueLoginTicket(user, oauth);
     // Approve/deny redirect to the client: form-action must allow its redirect_uri, or browsers block the redirect.
-    return sendHtml(reply, consentPage(oauth, ticket, user.name, metadata.client_name ?? q.client_id!), [redirectSource(q.redirect_uri!)]);
+    return sendHtml(reply, consentPage(base, oauth, ticket, user.name, metadata.client_name ?? q.client_id!), [redirectSource(q.redirect_uri!)]);
   }
 
   async function parseOAuth(body: Record<string,string|undefined>) {
@@ -245,6 +264,7 @@ export async function mountAuthorizationServer(
     }
 
     // Step 1: sign in
+    if (!localAccounts) return sendHtml(reply, loginPage(oauth, loginState({})), [], 403);
     if (!body.email || !body.password) {
       return sendHtml(reply, loginPage(oauth, loginState({ loginError: 'Anna sähköposti ja salasana.' })), [], 400);
     }
@@ -324,7 +344,7 @@ export async function mountAuthorizationServer(
     const oidcLimiter = new RateLimiter({ limit: 30, windowMs: 15 * 60_000 });
     const secureCookie = cfg.production || issuer.startsWith('https:');
     const cookie = (value: string, maxAge: number) =>
-      `${OIDC_COOKIE}=${value}; Path=/oidc; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secureCookie ? '; Secure' : ''}`;
+      `${OIDC_COOKIE}=${value}; Path=${base}/oidc; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secureCookie ? '; Secure' : ''}`;
     const stateHash = (state: string) => createHash('sha256').update(state).digest('base64url');
     const failure = (reply: FastifyReply, message: string, status = 400) =>
       sendHtml(reply, errorPage('Kertakirjautuminen epäonnistui', message + ' Palaa MCP-sovellukseen ja yritä uudelleen.'), [], status);
@@ -388,7 +408,7 @@ export async function mountAuthorizationServer(
         return failure(reply, 'Kirjautumista ei voitu vahvistaa.');
       }
 
-      const user = findOrCreateOidcUser(claims, request);
+      const user = findOrCreateOidcUser(users, cfg, claims, request.log);
       if (!user) {
         request.log.info('oidc sign-in without a local account');
         return failure(reply, 'Tällä kirjautumisella ei ole tunnusta. Pyydä ylläpitäjää luomaan tunnus.', 403);
@@ -404,45 +424,6 @@ export async function mountAuthorizationServer(
       }
       return showConsent(reply, pending.oauth, q, metadata, user);
     });
-
-    /** Identity → local user: linked identity, then verified e-mail, then (optionally) a new account. */
-    function findOrCreateOidcUser(claims: OidcClaims, request: FastifyRequest): McpUser | undefined {
-      const linkedId = users.getUserIdByOidcIdentity(cfg.issuer, claims.sub);
-      if (linkedId) {
-        const linked = users.getUser(linkedId);
-        if (linked) {
-          users.touchOidcIdentity(cfg.issuer, claims.sub);
-          return linked;
-        }
-        users.unlinkOidcIdentity(cfg.issuer, claims.sub); // the user was deleted
-      }
-
-      const trustedEmail = claims.email && (claims.emailVerified || cfg.trustEmail) ? claims.email.toLowerCase() : undefined;
-      if (trustedEmail) {
-        const existing = users.getUserByEmail(trustedEmail);
-        if (existing) {
-          users.linkOidcIdentity(cfg.issuer, claims.sub, existing.id);
-          request.log.info({ userId: existing.id }, 'oidc identity linked by e-mail');
-          return existing;
-        }
-      }
-
-      if (!cfg.createUsers) return undefined;
-      const user: McpUser = {
-        id: randomUUID(),
-        name: (claims.name ?? claims.preferredUsername ?? claims.email ?? claims.sub).slice(0, 100),
-        ...(trustedEmail ? { email: trustedEmail } : {}),
-        createdAt: Date.now(),
-      };
-      try {
-        users.createUser(user);
-      } catch {
-        return undefined; // a concurrent sign-in created the e-mail first
-      }
-      users.linkOidcIdentity(cfg.issuer, claims.sub, user.id);
-      request.log.info({ userId: user.id }, 'user created from oidc sign-in');
-      return user;
-    }
   }
 
   app.post('/oauth/token', async (request, reply) => {
@@ -451,7 +432,7 @@ export async function mountAuthorizationServer(
 
     if (b.grant_type === 'authorization_code') {
       const code = b.code ? authStore.consumeAuthorizationCode(b.code) : undefined;
-      if (!code || b.client_id !== code.clientId || b.redirect_uri !== code.redirectUri || !b.code_verifier || !verifyS256(b.code_verifier,code.challenge)) {
+      if (!code || !(localAccounts || mayUse(code.subject)) || b.client_id !== code.clientId || b.redirect_uri !== code.redirectUri || !b.code_verifier || !verifyS256(b.code_verifier,code.challenge)) {
         return reply.code(400).send({error:'invalid_grant'});
       }
       const access = await issueAccessToken(secret,issuer,resource,code.subject,code.clientId,code.scope);
@@ -464,7 +445,7 @@ export async function mountAuthorizationServer(
       const refreshToken = b.refresh_token ? authStore.getRefreshToken(b.refresh_token) : undefined;
       if (!refreshToken || b.client_id !== refreshToken.clientId) return reply.code(400).send({error:'invalid_grant'});
       // A deleted user keeps no access through old refresh tokens
-      if (!users.getUser(refreshToken.subject)) return reply.code(400).send({error:'invalid_grant'});
+      if (!mayUse(refreshToken.subject)) return reply.code(400).send({error:'invalid_grant'});
       const access = await issueAccessToken(secret,issuer,resource,refreshToken.subject,refreshToken.clientId,refreshToken.scope);
       return {access_token:access,token_type:'Bearer',expires_in:3600,scope:refreshToken.scope};
     }

@@ -1,3 +1,4 @@
+import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import * as client from 'openid-client';
 
 /**
@@ -23,7 +24,7 @@ export interface OidcConfig {
 export const DEFAULT_OIDC_SCOPES = 'openid email profile';
 export const DEFAULT_OIDC_BUTTON_LABEL = 'Kirjaudu kertakirjautumisella';
 
-function parseBoolean(name: string, value: string | undefined, fallback: boolean): boolean {
+export function parseBoolean(name: string, value: string | undefined, fallback: boolean): boolean {
   const v = (value ?? '').trim().toLowerCase();
   if (v === '') return fallback;
   if (v === 'true') return true;
@@ -87,6 +88,7 @@ const str = (value: unknown) => (typeof value === 'string' && value.trim() ? val
 
 export class OidcRelyingParty {
   private discovered: Promise<client.Configuration> | undefined;
+  private jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
 
   constructor(readonly config: OidcConfig, readonly redirectUri: string) {}
 
@@ -140,15 +142,53 @@ export class OidcRelyingParty {
       const userinfo = await client.fetchUserInfo(configuration, tokens.access_token, idClaims.sub);
       claims = { ...userinfo, ...idClaims, email: userinfo.email, email_verified: userinfo.email_verified };
     }
-    const email = str(claims.email);
-    const name = str(claims.name);
-    const preferredUsername = str(claims.preferred_username);
-    return {
-      sub: idClaims.sub,
-      ...(email ? { email } : {}),
-      emailVerified: claims.email_verified === true,
-      ...(name ? { name } : {}),
-      ...(preferredUsername ? { preferredUsername } : {}),
-    };
+    return toClaims(idClaims.sub, claims);
   }
+
+  /** Verifies a JWT access token of the provider made for `audience` and nothing else. Throws when invalid. */
+  async verifyAccessToken(token: string, audience: string): Promise<JWTPayload & { sub: string }> {
+    const metadata = (await this.configuration()).serverMetadata();
+    if (!this.jwks) {
+      const url = new URL(metadata.jwks_uri ?? '');
+      if (this.config.production && url.protocol !== 'https:') throw new Error('jwks_uri must use https in production');
+      this.jwks = createRemoteJWKSet(url);
+    }
+    const { payload } = await jwtVerify(token, this.jwks, {
+      algorithms: ['RS256', 'ES256'],
+      issuer: metadata.issuer,
+      audience,
+      requiredClaims: ['exp', 'sub'],
+    });
+    // jose accepts an audience list that merely contains ours
+    if (Array.isArray(payload.aud) && payload.aud.length !== 1) throw new Error('token has other audiences');
+    if (!str(payload.sub)) throw new Error('sub missing');
+    return payload as JWTPayload & { sub: string };
+  }
+
+  /** Identity of a verified access token; asks userinfo when the token carries no e-mail. */
+  async accessTokenClaims(token: string, payload: JWTPayload & { sub: string }): Promise<OidcClaims> {
+    let claims: Record<string, unknown> = payload;
+    if (!str(payload.email)) {
+      try {
+        const userinfo = await client.fetchUserInfo(await this.configuration(), token, payload.sub);
+        claims = { ...userinfo, ...payload, email: userinfo.email, email_verified: userinfo.email_verified };
+      } catch {
+        // Userinfo may refuse a token made for another audience: continue with the token's own claims.
+      }
+    }
+    return toClaims(payload.sub, claims);
+  }
+}
+
+function toClaims(sub: string, claims: Record<string, unknown>): OidcClaims {
+  const email = str(claims.email);
+  const name = str(claims.name);
+  const preferredUsername = str(claims.preferred_username);
+  return {
+    sub,
+    ...(email ? { email } : {}),
+    emailVerified: claims.email_verified === true,
+    ...(name ? { name } : {}),
+    ...(preferredUsername ? { preferredUsername } : {}),
+  };
 }
