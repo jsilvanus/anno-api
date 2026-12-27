@@ -29,6 +29,27 @@ export function wwwAuthenticate(publicUrl: string, error?: string): string {
     (error ? ', error="' + error + '", error_description="The access token is missing, expired or invalid."' : '');
 }
 
+/**
+ * Discovery methods that may be answered without a token when auth is required, so that an aggregator
+ * can list the tools. Everything else (tools/call, resources/*, prompts/*, unknown methods) still needs a token.
+ */
+const ANONYMOUS_DISCOVERY_METHODS = new Set([
+  'server/discover',
+  'initialize',
+  'notifications/initialized',
+  'ping',
+  'tools/list',
+]);
+
+/** True only when every JSON-RPC message in the body (single or batch) is an anonymous discovery method. */
+export function isAnonymousDiscovery(body: unknown): boolean {
+  const messages: unknown[] = Array.isArray(body) ? body : [body];
+  return messages.length > 0 && messages.every(message =>
+    typeof message === 'object' && message !== null &&
+    typeof (message as { method?: unknown }).method === 'string' &&
+    ANONYMOUS_DISCOVERY_METHODS.has((message as { method: string }).method));
+}
+
 function methodNotAllowed() {
   return {
     jsonrpc: '2.0' as const,
@@ -45,7 +66,10 @@ export async function mountMcpHttp(app: FastifyInstance, options: McpHttpOptions
     const requireAuth = options.requireAuth ?? true;
     const challenge = (error?: string) =>
       reply.code(401).header('WWW-Authenticate', wwwAuthenticate(options.publicUrl, error)).send({ error: error ?? 'unauthorized' });
-    if (requireAuth && !header?.startsWith('Bearer ')) return challenge();
+    // Without any Authorization header, only discovery requests pass, as anonymous (no identity, no tool calls).
+    // A bad or non-Bearer Authorization header is still rejected.
+    const anonymousDiscovery = requireAuth && header === undefined && isAnonymousDiscovery(request.body);
+    if (requireAuth && !anonymousDiscovery && !header?.startsWith('Bearer ')) return challenge();
 
     if (header?.startsWith('Bearer ')) {
       try {

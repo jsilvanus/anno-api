@@ -193,7 +193,7 @@ describe('OAuth sign-in page with registration', () => {
 
 describe('MCP', () => {
   it('answers 401 with WWW-Authenticate without a token', async () => {
-    const res = await mcp(null, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const res = await mcp(null, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'church_day', arguments: {} } });
     assert.equal(res.status, 401);
     assert.match(res.headers.get('www-authenticate') ?? '', /resource_metadata=/);
   });
